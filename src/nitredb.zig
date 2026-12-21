@@ -70,7 +70,7 @@ const NitreDbPageHeader = struct {
 
     fn read(header: *NitreDbPageHeader, reader: *std.Io.Reader) !void {
         const content_type: u32 = @intCast(try reader.takeByte());
-        header.content_type = @enumFromInt(content_type);
+        header.content_type = @fromBackingInt(@intCast(content_type));
         header.slot_count = try reader.takeInt(u16, .little);
         header.next_page = try reader.takeInt(u32, .little);
         header.prev_page = try reader.takeInt(u32, .little);
@@ -83,7 +83,7 @@ const NitreDbPageHeader = struct {
     }
 
     fn write(header: *NitreDbPageHeader, writer: *std.Io.Writer) !void {
-        const content_type: u8 = @intCast(@intFromEnum(header.content_type));
+        const content_type: u8 = @intCast(@backingInt(header.content_type));
         try writer.writeByte(content_type);
         try writer.writeInt(u16, header.slot_count, .little);
 
@@ -313,6 +313,36 @@ fn insertDataWithId(nitreDb: *NitreDb, data: []const u8, data_id: u64) !u32 {
     writer.writeStruct(lesser_slot, .little) catch unreachable;
 
     return new_root_page.page_number;
+}
+
+const CompareResult = enum { LessThan, Equal, GreaterThan };
+
+fn textCompare(text1: []const u8, text2: []const u8) CompareResult {
+    var limit = text1.len;
+    if (text2.len < limit) {
+        limit = text2.len;
+    }
+
+    for (0..limit) |cidx| {
+        const c1 = text1[cidx];
+        const c2 = text2[cidx];
+        if (c1 < c2) {
+            return .LessThan;
+        }
+        if (c1 > c2) {
+            return .GreaterThan;
+        }
+    }
+
+    if (text1.len == text2.len) {
+        return .Equal;
+    }
+
+    if (text2.len > text1.len) {
+        return .LessThan;
+    }
+
+    return .GreaterThan;
 }
 
 //TODO: Finish implementing this. It needs to handle the root and intermediate index pages. When calling it
@@ -699,33 +729,6 @@ pub fn flushDatabase(nitreDb: *NitreDb) !void {
 pub fn closeDatabase(nitreDb: *NitreDb) void {
     nitreDb.db_file.close(nitreDb.db_io);
     nitreDb.db_page_pool.deinit(nitreDb.db_allocator);
-}
-
-pub fn openDatabase(filepath: []const u8, io: std.Io, allocator: std.mem.Allocator) !NitreDb {
-    comptime std.debug.assert((PageSize - PageHeaderSize) / PrimaryIndexSlot.Size > MaxPrimaryIndexSlotsPerPage);
-
-    const file = try std.Io.Dir.createFileAbsolute(io, filepath, .{ .truncate = false, .read = true });
-    errdefer file.close(io);
-    var page_pool = try PagePool.init(MinPagePoolSize, allocator);
-    //var page_pool = try PagePool.init(1000, allocator);
-    errdefer page_pool.deinit(allocator);
-    const file_length = try file.length(io);
-    var header: NitreDbHeader = .{};
-
-    //Validate the database
-    if (file_length > 0) {
-        try readHeader(file, &header, io);
-    } else {
-        try initDatabase(file, &header, io);
-    }
-
-    return .{
-        .db_file = file,
-        .db_io = io,
-        .db_header = header,
-        .db_page_pool = page_pool,
-        .db_allocator = allocator,
-    };
 }
 
 //Initializes a new database file

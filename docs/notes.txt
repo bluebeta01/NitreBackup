@@ -1,0 +1,38 @@
+File/Directory Index Page Layout:
+Header (16 bytes):
+	page_type: u8
+	entry_count: u16
+	reserved: u104
+Entry:
+	page_number: u32
+	free_slots: u32
+	
+	
+	
+	
+Page types we need:
+- Node Page (A "node" in this context is either a file or a directory)
+	* Contains unsorted nodes
+	* Holds the node type, name, modified time, and either: an archive id,
+		the page number of the first version history page in a chain, or the page number of a
+		directory page or directory index page.
+	* The node type and what the last field represents can be encoded in a single byte value
+	* Uses an 32bit bitmask in the header to indicate which slots are empty vs filled
+- Node Index Page
+	* Used to track the node pages
+	* Organized like a B+ tree where each item either points to another index page or a node page
+	* An item may point to no page at all, so we can do sparce allocation
+	* Uses a bitmask in the header to track which of the items have space for a node downstream
+- Version history page
+	* Used to track the version of a particular file. Each entry has a modified time and archive id
+	* Has next/prev pointers in the header to do a linked list of pages
+	* When a file has a new version, the version entry is just appeneded to the last page in the chain
+	* ALL the entries in a page represent versions of the SAME file
+- Directory Page
+	* Tracks the nodes that are in a particular directory
+	* Entries in this page represent nodes as the 32bit page number of the node page + an 8bit index into the node page
+	* Entries are stored alphabetically based on the name of the nodes they represent
+	* Contain next/prev page numbers in the header to allow for walking all the nodes in a directory in order
+- Directory Index Page
+	* Acts as an intermediate index (B+ tree) over the directory pages for fast lookups
+	
