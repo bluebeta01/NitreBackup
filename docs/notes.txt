@@ -36,3 +36,27 @@ Page types we need:
 - Directory Index Page
 	* Acts as an intermediate index (B+ tree) over the directory pages for fast lookups
 	
+
+General notes:
+Error checking is used a LOT in places where it really shouldn't be because IO errors from page access can bubble up to much
+higher level opertaions. I don't like this. I want to find a way to concentrate operations that could cause IO errors so there
+isn't as much "try page.getHeader()", "try page.whaterver()". Acquire the pages from the cache up front?
+
+My initial design idea was to hide page acquisition and release behind a set of functions on a wrapper around the page. When you want to
+do something with a page, you create a wrapper around the page like "var p = NodePage{.phys_num = 10};" and then call p.foo().
+Foo would ensure that the page is released before returning. Higher level operations would be compsed like p.foo1() then p.foo2() then p.foo3()
+and so forth. p.getHeader() is an actual example that returns header data about the page.
+
+The motivation for this was that it would make it easy to ensure you never forget to return a page to the cache. It also makes it mostly trivial
+to show that only a certain number of pages can be acquired from the cache at a given time, allowing you to set the page cache size very small. In
+theory, the minimum cache size under this scheme is 2, since only page splits require that 2 pages be acquired at once and all others only require
+one page to be acquired at a time. The act of acquiring a page from the cache involves a hashmap lookup to translate the phys page number to a virtual
+page number. It's comutationally very cheap (espcially if the hashmap has lots of capacity) but isn't free.
+
+I'd like to investigate alternatives here. Maybe we break work up into "transactions"? A transaction would track all pages that get acquired while it is
+active and releases them all when it completes. Under this scheme we keep the page wrapper idea but the wrapper functions take a transaction as input and
+store a vitual page number instead of physical, since the page will remain acquired (and the virtual page number will remain stable) for the duration of the
+transaction. This will make validating the max number of acquired pages harder, though, so maybe move page acquisition out of the wrapper functions entirely
+and do it all in the higher level functions (eg. the function to add a file to a directory) and try to do the acquiring upfront as much as possible. It also
+probably makes sense under this scheme to avoid having the acquire page function return an error if the page is already acquired as long as the transcation
+is the same. I hope this results in fewer redundant acquire/release pairs during execution and cleans up the control flow.

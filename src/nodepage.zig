@@ -52,6 +52,18 @@ pub fn insertNode(page: *NodePage, cache: *PageCache, node: *Node) !u16 {
     return free_index;
 }
 
+pub fn updateNodeAt(page: *NodePage, cache: *PageCache, index: u16, node: *const Node) !void {
+    const virt_num = try cache.acquirePage(page.phys_num);
+    defer cache.releasePage(virt_num);
+
+    var virt_page = &cache.pages[virt_num];
+    virt_page.dirty = true;
+
+    var writer = std.Io.Writer.fixed(&virt_page.data);
+    writer.end = Page.NodePageHeader.Size + index * Node.Size;
+    node.write(&writer);
+}
+
 pub fn getNodeAt(page: *NodePage, cache: *PageCache, index: u16) !Node {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
@@ -65,8 +77,21 @@ pub fn getNodeAt(page: *NodePage, cache: *PageCache, index: u16) !Node {
     return node;
 }
 
+pub fn getHeader(page: *NodePage, cache: *PageCache) !Page.NodePageHeader {
+    const virt_num = try cache.acquirePage(page.phys_num);
+    defer cache.releasePage(virt_num);
+
+    const virt_page = &cache.pages[virt_num];
+    const header = virt_page.header.data.node;
+    return header;
+}
+
+pub const NodeType = enum(u8) { file, directory };
+
 pub const Node = struct {
     name: [256]u8,
+    node_type: NodeType,
+    page: u64,
 
     pub const Size = 288;
 
@@ -98,9 +123,11 @@ pub const Node = struct {
         return .less;
     }
 
-    fn write(node: *Node, writer: *std.Io.Writer) void {
+    fn write(node: *const Node, writer: *std.Io.Writer) void {
         const start = writer.end;
         writer.writeAll(&node.name) catch unreachable;
+        writer.writeInt(u8, @backingInt(node.node_type), .little) catch unreachable;
+        writer.writeInt(u64, node.page, .little) catch unreachable;
 
         writer.end = start + Node.Size;
     }
@@ -111,6 +138,11 @@ pub const Node = struct {
         //memcpy the name directly into the node
         @memcpy(&node.name, reader.buffer[reader.seek..][0..node.name.len]);
         reader.toss(node.name.len);
+
+        const type_number = reader.takeInt(u8, .little) catch unreachable;
+        node.node_type = @fromBackingInt(type_number);
+
+        node.page = reader.takeInt(u64, .little) catch unreachable;
 
         reader.seek = start + Node.Size;
     }

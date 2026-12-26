@@ -199,6 +199,9 @@ pub const PageCache = struct {
     }
 
     pub fn acquirePage(cache: *PageCache, phys_num: u64) !u32 {
+        if (phys_num == Page.InvalidPage) {
+            return error.InvalidPage;
+        }
         const existing_virt = cache.translation_table.physicalToVirtual(phys_num);
         if (existing_virt != null) {
             const acquired = cache.page_acquired.isSet(existing_virt.?);

@@ -64,7 +64,7 @@ const InsertNodeResult = union(enum) {
     },
 };
 
-//Updates the page and returns the page in the hierachy to look at to insert a node
+//Updates this page and returns the next page in the hierachy to look at to insert a node
 pub fn insertNode(page: *NodeIndexPage, cache: *PageCache) !InsertNodeResult {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
@@ -148,6 +148,24 @@ pub fn makeRoot(page: *NodeIndexPage, cache: *PageCache, new_page: u64) !void {
     };
 
     entry.write(&writer);
+}
+
+pub fn getEntryAt(page: *NodeIndexPage, cache: *PageCache, index: u16) !Entry {
+    const virt_num = try cache.acquirePage(page.phys_num);
+    defer cache.releasePage(virt_num);
+
+    var virt_page = &cache.pages[virt_num];
+    const header = &virt_page.header.data.node_index;
+
+    if (index >= header.entry_count) {
+        return error.EntryNotFound;
+    }
+
+    var reader = std.Io.Reader.fixed(&virt_page.data);
+    reader.seek = Page.NodeIndexPageHeader.Size + index * Entry.Size;
+    var entry: Entry = undefined;
+    entry.read(&reader);
+    return entry;
 }
 
 pub fn getHeader(page: *NodeIndexPage, cache: *PageCache) !Page.NodeIndexPageHeader {

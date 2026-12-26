@@ -94,6 +94,8 @@ pub const DirIndexPageHeader = struct {
         header.dir_index.entry_count = try reader.takeInt(u16, .little);
         header.dir_index.level = try reader.takeInt(u8, .little);
     }
+
+    pub const Size = 64;
 };
 
 pub fn parseHeader(header: *PageHeader, reader: *std.Io.Reader) !void {
