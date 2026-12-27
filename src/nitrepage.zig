@@ -52,17 +52,26 @@ pub const NodePageHeader = struct {
 pub const NodeIndexPageHeader = struct {
     entry_count: u16 = 0,
     level: u8 = 0,
+    capacity_mask: [6]u64 = @splat(std.math.maxInt(u64)),
 
     pub fn write(header: *const HeaderData, writer: *std.Io.Writer) !void {
         try writer.writeInt(u8, @backingInt(PageType.node_index), .little);
         try writer.writeInt(u16, header.node_index.entry_count, .little);
         try writer.writeInt(u8, header.node_index.level, .little);
+
+        for (header.node_index.capacity_mask) |mask| {
+            try writer.writeInt(u64, mask, .little);
+        }
     }
 
     pub fn read(header: *HeaderData, reader: *std.Io.Reader) !void {
         _ = try reader.takeInt(u8, .little);
         header.node_index.entry_count = try reader.takeInt(u16, .little);
         header.node_index.level = try reader.takeInt(u8, .little);
+
+        for (&header.node_index.capacity_mask) |*mask| {
+            mask.* = try reader.takeInt(u64, .little);
+        }
     }
 
     pub const Size = 64;

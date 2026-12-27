@@ -64,6 +64,39 @@ const InsertNodeResult = union(enum) {
     },
 };
 
+//Finds the index of an entry with capacity using a bitmask. Returns null if no entries have capacity
+fn findCapacityIndex(capacity_mask: []u64) ?u16 {
+    var entry_index: u16 = 0;
+    for (capacity_mask) |*mask_value| {
+        const index = @ctz(mask_value.*);
+        if (index == 64) {
+            entry_index += 64;
+            continue;
+        }
+
+        entry_index += index;
+        break;
+    }
+
+    if (entry_index >= MaxEntries) {
+        return null;
+    }
+
+    return entry_index;
+}
+
+//Updates the capacity bitmask to indicate if the entry at index has capacity
+fn setCapacityIndex(capacity_mask: []u64, index: u16, has_capacity: bool) void {
+    const mask_index = index / 64;
+    const mask_bit_index = index % 64;
+
+    if (has_capacity) {
+        capacity_mask[mask_index] |= @as(u64, @intCast(1)) << @intCast(mask_bit_index);
+    } else {
+        capacity_mask[mask_index] &= ~(@as(u64, @intCast(1)) << @intCast(mask_bit_index));
+    }
+}
+
 //Updates this page and returns the next page in the hierachy to look at to insert a node
 pub fn insertNode(page: *NodeIndexPage, cache: *PageCache) !InsertNodeResult {
     const virt_num = try cache.acquirePage(page.phys_num);
@@ -72,38 +105,40 @@ pub fn insertNode(page: *NodeIndexPage, cache: *PageCache) !InsertNodeResult {
     var virt_page = &cache.pages[virt_num];
     const header = &virt_page.header.data.node_index;
 
-    var reader = std.Io.Reader.fixed(&virt_page.data);
-    reader.seek = Page.NodeIndexPageHeader.Size;
+    const entry_index = findCapacityIndex(&header.capacity_mask);
 
-    var entry: Entry = undefined;
-
-    //Search for an entry with capacity
-    //TODO: This is a linear scan; use a bitmask with tzcnt?
-    for (0..header.entry_count) |entry_index| {
-        const entry_location = reader.seek;
-        entry.read(&reader);
-
-        if (entry.free_nodes > 0) {
-            entry.free_nodes -= 1;
-            var writer = std.Io.Writer.fixed(&virt_page.data);
-            writer.end = entry_location;
-            entry.write(&writer);
-            virt_page.dirty = true;
-
-            return .{
-                .existing_page = .{
-                    .page_num = entry.page_num,
-                    .entry_index = @intCast(entry_index),
-                },
-            };
-        }
-    }
-
-    if (header.entry_count == MaxEntries) {
+    if (entry_index == null) {
         return .no_capacity;
     }
 
-    return .{ .allocate_entry = header.entry_count };
+    if (entry_index.? >= header.entry_count) {
+        return .{ .allocate_entry = header.entry_count };
+    }
+
+    virt_page.dirty = true;
+
+    var entry: Entry = undefined;
+    var reader = std.Io.Reader.fixed(&virt_page.data);
+    const entry_location = Page.NodeIndexPageHeader.Size + Entry.Size * @as(u32, @intCast(entry_index.?));
+    reader.seek = entry_location;
+    entry.read(&reader);
+    std.debug.assert(entry.free_nodes > 0);
+    entry.free_nodes -= 1;
+
+    if (entry.free_nodes == 0) {
+        setCapacityIndex(&header.capacity_mask, entry_index.?, false);
+    }
+
+    var writer = std.Io.Writer.fixed(&virt_page.data);
+    writer.end = entry_location;
+    entry.write(&writer);
+
+    return .{
+        .existing_page = .{
+            .page_num = entry.page_num,
+            .entry_index = @intCast(entry_index.?),
+        },
+    };
 }
 
 //Allocates a new entry at the specified index with capacity decremented. Should be called after insertNode returns a
@@ -125,6 +160,8 @@ pub fn allocateEntry(page: *NodeIndexPage, cache: *PageCache, entry_index: u16, 
     };
 
     header.entry_count += 1;
+
+    setCapacityIndex(&header.capacity_mask, entry_index, true);
 
     entry.write(&writer);
 }
@@ -148,6 +185,8 @@ pub fn makeRoot(page: *NodeIndexPage, cache: *PageCache, new_page: Page.PhysPage
     };
 
     entry.write(&writer);
+
+    setCapacityIndex(&header.capacity_mask, 0, false);
 }
 
 pub fn getEntryAt(page: *NodeIndexPage, cache: *PageCache, index: u16) !Entry {

@@ -1,6 +1,6 @@
 const std = @import("std");
 const Page = @import("nitrepage.zig");
-const Ndb = @import("nitredb2.zig");
+const Ndb = @import("nitredb.zig");
 
 const Translation = struct { p: Page.PhysPageNum, v: Page.VirtPageNum };
 

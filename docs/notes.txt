@@ -38,8 +38,10 @@ Page types we need:
 	
 ToDo:
 - (done) Change the size of a physical page number to 32 bits
-- Update a NodeId to be a struct of page number and 16 bit index (should be written as a 48 bit int)
-- Add a function to generate a new physical page number instead of every function touching the db header directly
+- (done) Update a NodeId to be a struct of page number and 16 bit index (should be written as a 48 bit int)
+- (done) Add a function to generate a new physical page number instead of every function touching the db header directly
+- Optimize the page cache to avoid flushing recently used pages
+- Remove trys that catch IO errors that can't happen when reading in-memory page data
 
 General notes:
 Error checking is used a LOT in places where it really shouldn't be because IO errors from page access can bubble up to much

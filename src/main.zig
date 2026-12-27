@@ -1,5 +1,5 @@
 const std = @import("std");
-const ndb = @import("nitredb2.zig");
+const ndb = @import("nitredb.zig");
 const Io = std.Io;
 const NodePage = @import("nodepage.zig");
 const Page = @import("nitrepage.zig");
@@ -28,6 +28,7 @@ pub fn main(init: std.process.Init) !void {
 
     var directory_time: i64 = 0;
 
+    const t1 = std.Io.Clock.now(std.Io.Clock.awake, io);
     for (0..dir_count) |_| {
         var dir_node: NodePage.Node = .{ .name = undefined, .node_type = .directory, .page = Page.InvalidPage };
         @memset(&dir_node.name, 0);
@@ -40,19 +41,16 @@ pub fn main(init: std.process.Init) !void {
             fillRandom(io, node.name[0..20]);
             const node_id = try ndb.insertNode(&nitreDb, &node);
 
-            {
-                const t1 = std.Io.Clock.now(std.Io.Clock.awake, io);
-                try ndb.addNodeToDirectory(&nitreDb, dir_node_id, &node, node_id);
-                const t2 = std.Io.Clock.now(std.Io.Clock.awake, io);
-                const duration = t1.durationTo(t2);
-                directory_time += @intCast(duration.toNanoseconds());
-            }
+            try ndb.addNodeToDirectory(&nitreDb, dir_node_id, &node, node_id);
         }
     }
+    const t2 = std.Io.Clock.now(std.Io.Clock.awake, io);
+    const duration = t1.durationTo(t2);
+    directory_time += @intCast(duration.toNanoseconds());
 
-    //std.debug.print("Directory add time: {}\n", .{@as(f64, @floatFromInt(directory_time)) / 1_000_000_000});
+    //try ndb.printDirs(&nitreDb, nitreDb.header.node_index_root);
 
-    try ndb.printDirs(&nitreDb, nitreDb.header.node_index_root);
+    std.debug.print("Directory add time: {}\n", .{@as(f64, @floatFromInt(directory_time)) / 1_000_000_000});
 
     try ndb.flushDatabase(&nitreDb);
     ndb.closeDatabase(&nitreDb);
