@@ -4,18 +4,18 @@ const PageCache = @import("pagecache.zig").PageCache;
 const NodePage = @import("nodepage.zig");
 
 const NodeIndexPage = @This();
-phys_num: u64,
+phys_num: Page.PhysPageNum,
 
-pub const MaxEntries: u64 = (Page.PageSize - Page.NodeIndexPageHeader.Size) / 16;
+pub const MaxEntries: u16 = (Page.PageSize - Page.NodeIndexPageHeader.Size) / Entry.Size;
 
 //Defines the number of nodes an points to further down the tree based on the level of the page
 pub const NodeCountFromLevel = [_]u64{
-    NodePage.MaxNodes,
-    NodePage.MaxNodes * MaxEntries,
-    NodePage.MaxNodes * MaxEntries * MaxEntries,
-    NodePage.MaxNodes * MaxEntries * MaxEntries * MaxEntries,
-    NodePage.MaxNodes * MaxEntries * MaxEntries * MaxEntries * MaxEntries,
-    NodePage.MaxNodes * MaxEntries * MaxEntries * MaxEntries * MaxEntries * MaxEntries,
+    @as(u64, @intCast(NodePage.MaxNodes)),
+    @as(u64, @intCast(NodePage.MaxNodes)) * MaxEntries,
+    @as(u64, @intCast(NodePage.MaxNodes)) * MaxEntries * MaxEntries,
+    @as(u64, @intCast(NodePage.MaxNodes)) * MaxEntries * MaxEntries * MaxEntries,
+    @as(u64, @intCast(NodePage.MaxNodes)) * MaxEntries * MaxEntries * MaxEntries * MaxEntries,
+    @as(u64, @intCast(NodePage.MaxNodes)) * MaxEntries * MaxEntries * MaxEntries * MaxEntries * MaxEntries,
 };
 
 pub fn initEmpty(page: *NodeIndexPage, cache: *PageCache, level: u8) !void {
@@ -56,11 +56,11 @@ const InsertNodeResult = union(enum) {
     //This page has no entrys with free node slots
     no_capacity: void,
     //An entry is available, but the page it points to needs to be allocated. The entry index is returned
-    allocate_entry: u32,
+    allocate_entry: u16,
     //The node has been inserted and the page number of the next page in the hierarchy is returned
     existing_page: struct {
-        page_num: u64,
-        entry_index: u32,
+        page_num: Page.PhysPageNum,
+        entry_index: u16,
     },
 };
 
@@ -75,7 +75,7 @@ pub fn insertNode(page: *NodeIndexPage, cache: *PageCache) !InsertNodeResult {
     var reader = std.Io.Reader.fixed(&virt_page.data);
     reader.seek = Page.NodeIndexPageHeader.Size;
 
-    var entry: Entry = .{ .free_nodes = 0, .page_num = 0 };
+    var entry: Entry = undefined;
 
     //Search for an entry with capacity
     //TODO: This is a linear scan; use a bitmask with tzcnt?
@@ -108,7 +108,7 @@ pub fn insertNode(page: *NodeIndexPage, cache: *PageCache) !InsertNodeResult {
 
 //Allocates a new entry at the specified index with capacity decremented. Should be called after insertNode returns a
 //request to allocate a new entry.
-pub fn allocateEntry(page: *NodeIndexPage, cache: *PageCache, entry_index: u32, new_page: u64) !void {
+pub fn allocateEntry(page: *NodeIndexPage, cache: *PageCache, entry_index: u16, new_page: Page.PhysPageNum) !void {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -130,7 +130,7 @@ pub fn allocateEntry(page: *NodeIndexPage, cache: *PageCache, entry_index: u32, 
 }
 
 //Make this page the root of a tree by initializing the first entry with a capacity of 0 pointing to an existing page.
-pub fn makeRoot(page: *NodeIndexPage, cache: *PageCache, new_page: u64) !void {
+pub fn makeRoot(page: *NodeIndexPage, cache: *PageCache, new_page: Page.PhysPageNum) !void {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -180,17 +180,17 @@ pub fn getHeader(page: *NodeIndexPage, cache: *PageCache) !Page.NodeIndexPageHea
 
 pub const Entry = struct {
     free_nodes: u64,
-    page_num: u64,
+    page_num: Page.PhysPageNum,
 
-    pub const Size = 16;
+    pub const Size = 12;
 
     fn write(entry: *const Entry, writer: *std.Io.Writer) void {
         writer.writeInt(u64, entry.free_nodes, .little) catch unreachable;
-        writer.writeInt(u64, entry.page_num, .little) catch unreachable;
+        writer.writeInt(Page.PhysPageNum, entry.page_num, .little) catch unreachable;
     }
 
     fn read(entry: *Entry, reader: *std.Io.Reader) void {
         entry.free_nodes = reader.takeInt(u64, .little) catch unreachable;
-        entry.page_num = reader.takeInt(u64, .little) catch unreachable;
+        entry.page_num = reader.takeInt(Page.PhysPageNum, .little) catch unreachable;
     }
 };

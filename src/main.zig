@@ -39,11 +39,10 @@ pub fn main(init: std.process.Init) !void {
             @memset(&node.name, 0);
             fillRandom(io, node.name[0..20]);
             const node_id = try ndb.insertNode(&nitreDb, &node);
-            const node_info = try ndb.nodeIdToLocalIndex(&nitreDb, node_id);
 
             {
                 const t1 = std.Io.Clock.now(std.Io.Clock.awake, io);
-                try ndb.addNodeToDirectory(&nitreDb, dir_node_id, &node, node_info.?.page, node_info.?.index);
+                try ndb.addNodeToDirectory(&nitreDb, dir_node_id, &node, node_id);
                 const t2 = std.Io.Clock.now(std.Io.Clock.awake, io);
                 const duration = t1.durationTo(t2);
                 directory_time += @intCast(duration.toNanoseconds());
@@ -51,9 +50,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    std.debug.print("Directory add time: {}\n", .{@as(f64, @floatFromInt(directory_time)) / 1_000_000_000});
+    //std.debug.print("Directory add time: {}\n", .{@as(f64, @floatFromInt(directory_time)) / 1_000_000_000});
 
-    //try ndb.printDirs(&nitreDb, nitreDb.header.node_index_root);
+    try ndb.printDirs(&nitreDb, nitreDb.header.node_index_root);
 
     try ndb.flushDatabase(&nitreDb);
     ndb.closeDatabase(&nitreDb);

@@ -6,7 +6,10 @@ dirty: bool,
 data: [PageSize]u8,
 
 pub const PageSize = 4096;
-pub const InvalidPage: u64 = std.math.maxInt(u64);
+pub const InvalidPage: PhysPageNum = std.math.maxInt(u32);
+
+pub const VirtPageNum = u32;
+pub const PhysPageNum = u32;
 
 pub const PageType = enum(u8) { node, node_index, version_history, dir, dir_index };
 
@@ -45,6 +48,7 @@ pub const NodePageHeader = struct {
 
     pub const Size = 64;
 };
+
 pub const NodeIndexPageHeader = struct {
     entry_count: u16 = 0,
     level: u8 = 0,
@@ -63,7 +67,9 @@ pub const NodeIndexPageHeader = struct {
 
     pub const Size = 64;
 };
+
 const VersionHistoryPageHeader = struct {};
+
 pub const DirPageHeader = struct {
     entry_count: u16 = 0,
 
@@ -79,6 +85,7 @@ pub const DirPageHeader = struct {
 
     pub const Size = 64;
 };
+
 pub const DirIndexPageHeader = struct {
     entry_count: u16 = 0,
     level: u8 = 0,
@@ -97,6 +104,18 @@ pub const DirIndexPageHeader = struct {
 
     pub const Size = 64;
 };
+
+pub fn invalidHeaderRead(header: *HeaderData, reader: *std.Io.Reader) !void {
+    _ = header;
+    _ = reader;
+    @panic("Attempted to read uninitialized page header");
+}
+
+pub fn invalidHeaderWrite(header: *const HeaderData, writer: *std.Io.Writer) !void {
+    _ = header;
+    _ = writer;
+    @panic("Attempted to write uninitialized page header");
+}
 
 pub fn parseHeader(header: *PageHeader, reader: *std.Io.Reader) !void {
     const page_type: PageType = @fromBackingInt(try reader.takeInt(u8, .little));

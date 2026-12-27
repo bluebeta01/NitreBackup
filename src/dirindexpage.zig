@@ -3,9 +3,9 @@ const Page = @import("nitrepage.zig");
 const PageCache = @import("pagecache.zig").PageCache;
 
 const DirIndexPage = @This();
-phys_num: u64,
+phys_num: Page.PhysPageNum,
 
-pub const MaxEntries: u32 = (Page.PageSize - Page.DirIndexPageHeader.Size) / Entry.Size;
+pub const MaxEntries: u16 = (Page.PageSize - Page.DirIndexPageHeader.Size) / Entry.Size;
 
 pub fn initEmpty(page: *DirIndexPage, cache: *PageCache, level: u8) !void {
     const virt_num = try cache.acquirePage(page.phys_num);
@@ -26,7 +26,7 @@ pub fn initEmpty(page: *DirIndexPage, cache: *PageCache, level: u8) !void {
     };
 }
 
-pub fn splitIntoPage(page: *DirIndexPage, cache: *PageCache, into: u64) !void {
+pub fn splitIntoPage(page: *DirIndexPage, cache: *PageCache, into: Page.PhysPageNum) !void {
     const this_page_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(this_page_num);
 
@@ -120,15 +120,15 @@ pub fn getEntry(page: *DirIndexPage, cache: *PageCache, entry_index: u16) !Entry
 }
 
 pub const Entry = struct {
-    page_num: u64,
+    page_num: Page.PhysPageNum,
 
-    pub const Size = 8;
+    pub const Size = 4;
 
     fn write(entry: *const Entry, writer: *std.Io.Writer) void {
-        writer.writeInt(u64, entry.page_num, .little) catch unreachable;
+        writer.writeInt(Page.PhysPageNum, entry.page_num, .little) catch unreachable;
     }
 
     fn read(entry: *Entry, reader: *std.Io.Reader) void {
-        entry.page_num = reader.takeInt(u64, .little) catch unreachable;
+        entry.page_num = reader.takeInt(Page.PhysPageNum, .little) catch unreachable;
     }
 };

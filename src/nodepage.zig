@@ -3,11 +3,11 @@ const Page = @import("nitrepage.zig");
 const PageCache = @import("pagecache.zig").PageCache;
 
 const NodePage = @This();
-phys_num: u64,
+phys_num: Page.PhysPageNum,
 
-pub const MaxNodes: u32 = (Page.PageSize - Page.NodePageHeader.Size) / Node.Size;
+pub const MaxNodes: u16 = (Page.PageSize - Page.NodePageHeader.Size) / Node.Size;
 
-pub fn initEmpty(page: *NodePage, cache: *PageCache) !void {
+pub fn initEmpty(page: *const NodePage, cache: *PageCache) !void {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -27,7 +27,7 @@ pub fn initEmpty(page: *NodePage, cache: *PageCache) !void {
 }
 
 //Inserts a node into the page and returns the index of that node in the page
-pub fn insertNode(page: *NodePage, cache: *PageCache, node: *Node) !u16 {
+pub fn insertNode(page: *const NodePage, cache: *PageCache, node: *const Node) !u16 {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -52,7 +52,7 @@ pub fn insertNode(page: *NodePage, cache: *PageCache, node: *Node) !u16 {
     return free_index;
 }
 
-pub fn updateNodeAt(page: *NodePage, cache: *PageCache, index: u16, node: *const Node) !void {
+pub fn updateNodeAt(page: *const NodePage, cache: *PageCache, index: u16, node: *const Node) !void {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -64,7 +64,7 @@ pub fn updateNodeAt(page: *NodePage, cache: *PageCache, index: u16, node: *const
     node.write(&writer);
 }
 
-pub fn getNodeAt(page: *NodePage, cache: *PageCache, index: u16) !Node {
+pub fn getNodeAt(page: *const NodePage, cache: *PageCache, index: u16) !Node {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -77,7 +77,7 @@ pub fn getNodeAt(page: *NodePage, cache: *PageCache, index: u16) !Node {
     return node;
 }
 
-pub fn getHeader(page: *NodePage, cache: *PageCache) !Page.NodePageHeader {
+pub fn getHeader(page: *const NodePage, cache: *PageCache) !Page.NodePageHeader {
     const virt_num = try cache.acquirePage(page.phys_num);
     defer cache.releasePage(virt_num);
 
@@ -91,43 +91,43 @@ pub const NodeType = enum(u8) { file, directory };
 pub const Node = struct {
     name: [256]u8,
     node_type: NodeType,
-    page: u64,
+    page: Page.PhysPageNum,
 
     pub const Size = 288;
 
     pub const CompareResult = enum { less, greater, equal };
 
-    pub fn nameCompare(self: *const Node, other_name: []const u8) CompareResult {
-        for (0..self.name.len) |i| {
-            if (i == self.name.len or i == other_name.len) {
-                if (self.name.len < other_name.len) {
+    pub fn compareByName(name: []const u8, other_name: []const u8) CompareResult {
+        for (0..name.len) |i| {
+            if (i == name.len or i == other_name.len) {
+                if (name.len < other_name.len) {
                     return .less;
                 }
-                if (self.name.len == other_name.len) {
+                if (name.len == other_name.len) {
                     return .equal;
                 }
                 return .greater;
             }
 
-            if (self.name[i] == other_name[i]) {
+            if (name[i] == other_name[i]) {
                 continue;
             }
 
-            if (self.name[i] < other_name[i]) {
+            if (name[i] < other_name[i]) {
                 return .less;
             }
 
             return .greater;
         }
 
-        return .less;
+        unreachable;
     }
 
     fn write(node: *const Node, writer: *std.Io.Writer) void {
         const start = writer.end;
         writer.writeAll(&node.name) catch unreachable;
         writer.writeInt(u8, @backingInt(node.node_type), .little) catch unreachable;
-        writer.writeInt(u64, node.page, .little) catch unreachable;
+        writer.writeInt(Page.PhysPageNum, node.page, .little) catch unreachable;
 
         writer.end = start + Node.Size;
     }
@@ -142,7 +142,7 @@ pub const Node = struct {
         const type_number = reader.takeInt(u8, .little) catch unreachable;
         node.node_type = @fromBackingInt(type_number);
 
-        node.page = reader.takeInt(u64, .little) catch unreachable;
+        node.page = reader.takeInt(Page.PhysPageNum, .little) catch unreachable;
 
         reader.seek = start + Node.Size;
     }

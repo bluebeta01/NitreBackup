@@ -12,7 +12,7 @@ pub const FirstPageOffset: u64 = 64;
 const NitreDbHeader = struct {
     version: u32 = 1,
     page_count: u32 = 0,
-    node_index_root: u64 = 0,
+    node_index_root: Page.PhysPageNum = 0,
 };
 
 const Database = struct {
@@ -23,6 +23,8 @@ const Database = struct {
     file: std.Io.File,
 };
 
+pub const NodeId = struct { page: Page.PhysPageNum, index: u16 };
+
 fn readDbHeader(header: *NitreDbHeader, reader: *std.Io.Reader) !void {
     const magic = try reader.takeInt(u64, .little);
     if (magic != DatabaseFileMagic) {
@@ -30,14 +32,14 @@ fn readDbHeader(header: *NitreDbHeader, reader: *std.Io.Reader) !void {
     }
     header.version = try reader.takeInt(u32, .little);
     header.page_count = try reader.takeInt(u32, .little);
-    header.node_index_root = try reader.takeInt(u64, .little);
+    header.node_index_root = try reader.takeInt(Page.PhysPageNum, .little);
 }
 
 fn writeDbHeader(header: *NitreDbHeader, writer: *std.Io.Writer) !void {
     try writer.writeInt(u64, DatabaseFileMagic, .little);
     try writer.writeInt(u32, header.version, .little);
     try writer.writeInt(u32, header.page_count, .little);
-    try writer.writeInt(u64, header.node_index_root, .little);
+    try writer.writeInt(Page.PhysPageNum, header.node_index_root, .little);
 }
 
 fn validateDbHeader(header: *NitreDbHeader) bool {
@@ -72,7 +74,7 @@ fn initializeNewDatabase(db: *Database) !void {
 }
 
 //Inserts a node into the database and returns the node id
-pub fn insertNode(db: *Database, node: *NodePage.Node) !u64 {
+pub fn insertNode(db: *Database, node: *NodePage.Node) !NodeId {
     var top_level = NodeIndexPage{ .phys_num = db.header.node_index_root };
     var insert_result = try top_level.insertNode(&db.cache);
 
@@ -88,8 +90,7 @@ pub fn insertNode(db: *Database, node: *NodePage.Node) !u64 {
         insert_result = try top_level.insertNode(&db.cache);
     }
 
-    var node_id: u64 = 0;
-    var node_page = NodePage{ .phys_num = 0 };
+    var node_page = NodePage{ .phys_num = Page.InvalidPage };
 
     var loop_counter: u32 = 0;
     while (true) : (insert_result = try top_level.insertNode(&db.cache)) {
@@ -99,10 +100,8 @@ pub fn insertNode(db: *Database, node: *NodePage.Node) !u64 {
         loop_counter += 1;
 
         const header = try top_level.getHeader(&db.cache);
-        const nodes_per_entry = NodeIndexPage.NodeCountFromLevel[header.level];
         switch (insert_result) {
             .existing_page => |entry_data| {
-                node_id += nodes_per_entry * entry_data.entry_index;
                 if (header.level == 0) {
                     node_page = NodePage{ .phys_num = entry_data.page_num };
                     break;
@@ -113,7 +112,6 @@ pub fn insertNode(db: *Database, node: *NodePage.Node) !u64 {
             },
 
             .allocate_entry => |entry_index| {
-                node_id += nodes_per_entry * entry_index;
                 if (header.level == 0) {
                     node_page = NodePage{ .phys_num = db.header.page_count };
                     db.header.page_count += 1;
@@ -135,9 +133,8 @@ pub fn insertNode(db: *Database, node: *NodePage.Node) !u64 {
     }
 
     const node_index = try node_page.insertNode(&db.cache, node);
-    node_id += node_index;
 
-    return node_id;
+    return .{ .page = node_page.phys_num, .index = node_index };
 }
 
 //Compares an dir index entry against a node name
@@ -160,7 +157,7 @@ pub fn compareIntermediateDirEntry(cache: *pagecache.PageCache, page: *DirIndexP
     const dir_entry = try dir_page.getEntry(cache, dir_page_header.entry_count - 1);
     var node_page = NodePage{ .phys_num = dir_entry.page_num };
     const node = try node_page.getNodeAt(cache, dir_entry.node_index);
-    return node.nameCompare(name);
+    return NodePage.Node.compareByName(&node.name, name);
 }
 
 //Find the dir index entry that contains a node with the provided name, or the next largest node if not found
@@ -214,7 +211,7 @@ pub fn findDirEntryIndex(cache: *pagecache.PageCache, page: *DirPage, name: []co
         const dir_entry = try page.getEntry(cache, mid);
         var node_page = NodePage{ .phys_num = dir_entry.page_num };
         const node = try node_page.getNodeAt(cache, dir_entry.node_index);
-        const comp = node.nameCompare(name);
+        const comp = NodePage.Node.compareByName(&node.name, name);
         switch (comp) {
             .equal => return mid,
             .less => {
@@ -234,54 +231,14 @@ pub fn findDirEntryIndex(cache: *pagecache.PageCache, page: *DirPage, name: []co
 const SplitResult = union(enum) {
     no_split,
     split: struct {
-        lower_page: u64,
-        upper_page: u64,
+        lower_page: Page.PhysPageNum,
+        upper_page: Page.PhysPageNum,
     },
 };
 
-//Converts a node id to a page number and index. Returns null if the node id doesn't exist
-pub fn nodeIdToLocalIndex(db: *Database, node_id: u64) !?struct { page: u64, index: u16 } {
-    var index_page = NodeIndexPage{ .phys_num = db.header.node_index_root };
-    var node_page: NodePage = undefined;
-
-    var id_counter = node_id;
-
-    while (true) {
-        const header = try index_page.getHeader(&db.cache);
-        const entry_index = id_counter / NodeIndexPage.NodeCountFromLevel[header.level];
-        const entry = try index_page.getEntryAt(&db.cache, @intCast(entry_index));
-
-        if (entry.page_num == Page.InvalidPage) {
-            return null;
-        }
-
-        id_counter -= NodeIndexPage.NodeCountFromLevel[header.level] * entry_index;
-
-        if (header.level == 0) {
-            node_page = .{ .phys_num = entry.page_num };
-            break;
-        }
-
-        index_page = NodeIndexPage{ .phys_num = entry.page_num };
-    }
-
-    const header = try node_page.getHeader(&db.cache);
-
-    if (id_counter >= header.node_count) {
-        return null;
-    }
-
-    return .{ .page = node_page.phys_num, .index = @intCast(id_counter) };
-}
-
-pub fn addNodeToDirectory(db: *Database, dir_node_id: u64, node: *NodePage.Node, node_page: u64, node_index: u16) !void {
-    const lookup_result = try nodeIdToLocalIndex(db, dir_node_id);
-    if (lookup_result == null) {
-        return error.NodeNotFound;
-    }
-
-    var dir_node_page = NodePage{ .phys_num = lookup_result.?.page };
-    var dir_node = try dir_node_page.getNodeAt(&db.cache, lookup_result.?.index);
+pub fn addNodeToDirectory(db: *Database, dir_node_id: NodeId, node: *NodePage.Node, node_id: NodeId) !void {
+    var dir_node_page = NodePage{ .phys_num = dir_node_id.page };
+    var dir_node = try dir_node_page.getNodeAt(&db.cache, dir_node_id.index);
 
     if (dir_node.page == Page.InvalidPage) {
         const page_num = db.header.page_count;
@@ -289,10 +246,10 @@ pub fn addNodeToDirectory(db: *Database, dir_node_id: u64, node: *NodePage.Node,
         var new_page = DirPage{ .phys_num = page_num };
         try new_page.initEmpty(&db.cache);
         dir_node.page = page_num;
-        try dir_node_page.updateNodeAt(&db.cache, lookup_result.?.index, &dir_node);
+        try dir_node_page.updateNodeAt(&db.cache, dir_node_id.index, &dir_node);
     }
 
-    const split_result = try insertNodeDirEntry(db, dir_node.page, node, node_page, node_index);
+    const split_result = try insertNodeDirEntry(db, dir_node.page, node, node_id);
 
     switch (split_result) {
         .no_split => return,
@@ -318,14 +275,14 @@ pub fn addNodeToDirectory(db: *Database, dir_node_id: u64, node: *NodePage.Node,
 
             dir_node.page = new_page.phys_num;
 
-            try dir_node_page.updateNodeAt(&db.cache, lookup_result.?.index, &dir_node);
+            try dir_node_page.updateNodeAt(&db.cache, dir_node_id.index, &dir_node);
         },
     }
 }
 
 //TODO: this function can be split out into two functions that know the type of the page they're called on, rather than doing a switch
 //on the page type. It's the callers job to know which one to call, since in most cases it will be clear what type of page it's dealing with
-pub fn insertNodeDirEntry(db: *Database, page_num: u64, node: *const NodePage.Node, node_page: u64, node_index: u16) !SplitResult {
+pub fn insertNodeDirEntry(db: *Database, page_num: Page.PhysPageNum, node: *const NodePage.Node, node_id: NodeId) !SplitResult {
     const virt_num = try db.cache.acquirePage(page_num);
     const header = db.cache.pages[virt_num].header;
     db.cache.releasePage(virt_num);
@@ -334,7 +291,7 @@ pub fn insertNodeDirEntry(db: *Database, page_num: u64, node: *const NodePage.No
         .dir => |data| {
             var dir_page = DirPage{ .phys_num = page_num };
             var entry_index = try findDirEntryIndex(&db.cache, &dir_page, &node.name);
-            const entry = DirPage.Entry{ .node_index = node_index, .page_num = node_page };
+            const entry = DirPage.Entry{ .node_index = node_id.index, .page_num = node_id.page };
 
             //Check if we can insert without the need to split
             if (data.entry_count < DirPage.MaxEntries) {
@@ -375,7 +332,7 @@ pub fn insertNodeDirEntry(db: *Database, page_num: u64, node: *const NodePage.No
             var index_page = DirIndexPage{ .phys_num = page_num };
             var entry_index = try findIntermediateDirEntryIndex(&db.cache, &index_page, &node.name);
             const entry = try index_page.getEntry(&db.cache, entry_index);
-            const result = try insertNodeDirEntry(db, entry.page_num, node, node_page, node_index);
+            const result = try insertNodeDirEntry(db, entry.page_num, node, node_id);
             switch (result) {
                 .no_split => return .no_split,
                 .split => |split_info| {
@@ -423,7 +380,7 @@ pub fn insertNodeDirEntry(db: *Database, page_num: u64, node: *const NodePage.No
     }
 }
 
-fn printDirPage(db: *Database, page_num: u64) !void {
+fn printDirPage(db: *Database, page_num: Page.PhysPageNum) !void {
     const virt_num = try db.cache.acquirePage(page_num);
     const header = db.cache.pages[virt_num].header;
     db.cache.releasePage(virt_num);
@@ -449,7 +406,7 @@ fn printDirPage(db: *Database, page_num: u64) !void {
     }
 }
 
-pub fn printDirs(db: *Database, page_num: u64) !void {
+pub fn printDirs(db: *Database, page_num: Page.PhysPageNum) !void {
     const virt_num = try db.cache.acquirePage(page_num);
     const header = db.cache.pages[virt_num].header;
     db.cache.releasePage(virt_num);

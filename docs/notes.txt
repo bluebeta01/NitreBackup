@@ -36,6 +36,10 @@ Page types we need:
 - Directory Index Page
 	* Acts as an intermediate index (B+ tree) over the directory pages for fast lookups
 	
+ToDo:
+- (done) Change the size of a physical page number to 32 bits
+- Update a NodeId to be a struct of page number and 16 bit index (should be written as a 48 bit int)
+- Add a function to generate a new physical page number instead of every function touching the db header directly
 
 General notes:
 Error checking is used a LOT in places where it really shouldn't be because IO errors from page access can bubble up to much

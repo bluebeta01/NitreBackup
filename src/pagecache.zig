@@ -2,10 +2,7 @@ const std = @import("std");
 const Page = @import("nitrepage.zig");
 const Ndb = @import("nitredb2.zig");
 
-const Translation = struct {
-    phys_num: u64,
-    virt_num: u32,
-};
+const Translation = struct { p: Page.PhysPageNum, v: Page.VirtPageNum };
 
 const TableEntry = union(enum) {
     direct: Translation,
@@ -15,7 +12,7 @@ const TableEntry = union(enum) {
 
 const TranslationTable = struct {
     entries: []TableEntry,
-    virt_to_phys: []?u64,
+    virt_to_phys: []?Page.VirtPageNum,
     capacity: u32,
 
     fn init(allocator: std.mem.Allocator, capacity: u32) !TranslationTable {
@@ -30,7 +27,7 @@ const TranslationTable = struct {
         const entries = try allocator.alloc(TableEntry, power_two_capacity);
         errdefer allocator.free(entries);
 
-        const virt_to_phys = try allocator.alloc(?u64, capacity);
+        const virt_to_phys = try allocator.alloc(?Page.VirtPageNum, capacity);
         errdefer allocator.free(virt_to_phys);
         for (virt_to_phys) |*entry| {
             entry.* = null;
@@ -62,23 +59,23 @@ const TranslationTable = struct {
         allocator.free(table.virt_to_phys);
     }
 
-    fn virtualToPhysical(table: *TranslationTable, virt_num: u32) ?u64 {
-        return table.virt_to_phys[virt_num];
+    fn virtualToPhysical(table: *TranslationTable, virtual: Page.VirtPageNum) ?Page.PhysPageNum {
+        return table.virt_to_phys[virtual];
     }
 
-    fn physicalToVirtual(table: *TranslationTable, phys_num: u64) ?u32 {
-        const index = phys_num & (table.capacity - 1);
-        const page_number: ?u32 = switch (table.entries[index]) {
+    fn physicalToVirtual(table: *TranslationTable, physical: Page.PhysPageNum) ?Page.VirtPageNum {
+        const index = physical & (table.capacity - 1);
+        const page_number: ?Page.VirtPageNum = switch (table.entries[index]) {
             .direct => |translation| val: {
-                if (translation.phys_num == phys_num) {
-                    break :val translation.virt_num;
+                if (translation.p == physical) {
+                    break :val translation.v;
                 }
                 break :val null;
             },
             .indirect => |translations| val: {
                 for (translations.items) |t| {
-                    if (t.phys_num == phys_num) {
-                        break :val t.virt_num;
+                    if (t.p == physical) {
+                        break :val t.v;
                     }
                 }
                 break :val null;
@@ -89,13 +86,10 @@ const TranslationTable = struct {
         return page_number;
     }
 
-    fn removeTranslation(table: *TranslationTable, virt_num: u32) void {
-        const phys = table.virt_to_phys[virt_num];
-        if (phys == null) {
-            return;
-        }
-        table.virt_to_phys[virt_num] = null;
-        const index = phys.? & (table.capacity - 1);
+    fn removeTranslation(table: *TranslationTable, virtual: Page.VirtPageNum) void {
+        const phys = table.virt_to_phys[virtual] orelse return;
+        table.virt_to_phys[virtual] = null;
+        const index = phys & (table.capacity - 1);
         switch (table.entries[index]) {
             .direct => {
                 table.entries[index] = .empty;
@@ -103,7 +97,7 @@ const TranslationTable = struct {
             .indirect => |*translations| {
                 var removeIdx: ?u32 = null;
                 for (translations.items, 0..translations.items.len) |t, i| {
-                    if (t.phys_num == phys.?) {
+                    if (t.p == phys) {
                         removeIdx = @intCast(i);
                         break;
                     }
@@ -119,30 +113,30 @@ const TranslationTable = struct {
         }
     }
 
-    fn addTranslation(table: *TranslationTable, allocator: std.mem.Allocator, phys_num: u64, virt_num: u32) !void {
-        table.virt_to_phys[virt_num] = phys_num;
-        const index = phys_num & (table.capacity - 1);
+    fn addTranslation(table: *TranslationTable, allocator: std.mem.Allocator, physical: Page.PhysPageNum, virtual: Page.VirtPageNum) !void {
+        table.virt_to_phys[virtual] = physical;
+        const index = physical & (table.capacity - 1);
         switch (table.entries[index]) {
             .direct => |translation| {
                 var list = try std.ArrayList(Translation).initCapacity(allocator, 5);
                 try list.append(allocator, translation);
                 try list.append(allocator, .{
-                    .phys_num = phys_num,
-                    .virt_num = virt_num,
+                    .p = physical,
+                    .v = virtual,
                 });
                 table.entries[index] = .{ .indirect = list };
             },
             .indirect => |*translations| {
                 try translations.append(allocator, .{
-                    .phys_num = phys_num,
-                    .virt_num = virt_num,
+                    .p = physical,
+                    .v = virtual,
                 });
             },
             .empty => {
                 table.entries[index] = .{
                     .direct = .{
-                        .phys_num = phys_num,
-                        .virt_num = virt_num,
+                        .p = physical,
+                        .v = virtual,
                     },
                 };
             },
@@ -198,11 +192,11 @@ pub const PageCache = struct {
         self.translation_table.deinit(self.allocator);
     }
 
-    pub fn acquirePage(cache: *PageCache, phys_num: u64) !u32 {
-        if (phys_num == Page.InvalidPage) {
+    pub fn acquirePage(cache: *PageCache, physical: Page.PhysPageNum) !Page.VirtPageNum {
+        if (physical == Page.InvalidPage) {
             return error.InvalidPage;
         }
-        const existing_virt = cache.translation_table.physicalToVirtual(phys_num);
+        const existing_virt = cache.translation_table.physicalToVirtual(physical);
         if (existing_virt != null) {
             const acquired = cache.page_acquired.isSet(existing_virt.?);
             if (acquired) {
@@ -213,27 +207,27 @@ pub const PageCache = struct {
         }
 
         const virt_num = try cache.acquireVirtualPage();
-        try cache.translation_table.addTranslation(cache.allocator, phys_num, virt_num);
+        try cache.translation_table.addTranslation(cache.allocator, physical, virt_num);
 
         //Initialize the virtual page with default data
         cache.pages[virt_num] = .{
             .header = .{
                 .data = .{ .node_index = .{} },
-                .read = Page.NodeIndexPageHeader.read,
-                .write = Page.NodeIndexPageHeader.write,
+                .read = Page.invalidHeaderRead,
+                .write = Page.invalidHeaderWrite,
             },
             .dirty = false,
             .data = @splat(0xcc),
         };
 
         //Check if the physical page exists in the file, keeping the default data if it doesn't
-        if (try cache.file.length(cache.io) < Ndb.FirstPageOffset + phys_num * Page.PageSize + Page.PageSize) {
+        if (try cache.file.length(cache.io) < Ndb.FirstPageOffset + physical * Page.PageSize + Page.PageSize) {
             return virt_num;
         }
 
         //Build a reader with the backing buffer as the vritual page's memory buffer
         var file_reader = cache.file.reader(cache.io, &cache.pages[virt_num].data);
-        try file_reader.seekTo(Ndb.FirstPageOffset + phys_num * Page.PageSize);
+        try file_reader.seekTo(Ndb.FirstPageOffset + physical * Page.PageSize);
         try file_reader.interface.fill(Page.PageSize);
 
         //Build the memory reader for the virtual page's data for header parsing
@@ -243,13 +237,13 @@ pub const PageCache = struct {
         return virt_num;
     }
 
-    pub fn releasePage(cache: *PageCache, virt_num: u32) void {
-        cache.page_acquired.unset(virt_num);
+    pub fn releasePage(cache: *PageCache, virtual: Page.VirtPageNum) void {
+        cache.page_acquired.unset(virtual);
     }
 
-    fn flushPage(cache: *PageCache, virt_num: u32) !void {
-        const phys = cache.translation_table.virtualToPhysical(virt_num) orelse return;
-        const page = &cache.pages[virt_num];
+    fn flushPage(cache: *PageCache, virtual: Page.VirtPageNum) !void {
+        const phys = cache.translation_table.virtualToPhysical(virtual) orelse return;
+        const page = &cache.pages[virtual];
         var mem_writer = std.Io.Writer.fixed(&page.data);
         try page.header.write(&page.header.data, &mem_writer);
 
@@ -260,7 +254,7 @@ pub const PageCache = struct {
         try writer.flush();
     }
 
-    fn acquireVirtualPage(cache: *PageCache) !u32 {
+    fn acquireVirtualPage(cache: *PageCache) !Page.VirtPageNum {
         var index = cache.next_acquisition_index;
         var limit = cache.pages.len;
         while (limit > 0) {
